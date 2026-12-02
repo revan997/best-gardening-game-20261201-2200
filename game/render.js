@@ -40,6 +40,19 @@ function text(ctx, s, x, y, size, color, weight = 'bold', align = 'left') {
   ctx.fillText(s, x, y);
 }
 
+function wrapLines(ctx, s, maxW) {
+  const words = s.split(' ');
+  const lines = [];
+  let cur = '';
+  for (const w of words) {
+    const test = cur ? `${cur} ${w}` : w;
+    if (ctx.measureText(test).width > maxW && cur) { lines.push(cur); cur = w; }
+    else cur = test;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
 function panel(ctx, x, y, w, h) {
   ctx.fillStyle = PALETTE.panel;
   rr(ctx, x, y, w, h, 12);
@@ -119,6 +132,80 @@ function drawCrop(ctx, crop, stage, cx, cy, scale, t) {
   ctx.restore();
 }
 
+// ---- weather icons + the pollinator bee: drawn shapes only, no emoji ----
+
+function drawCloud(ctx, cx, cy, s, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath(); ctx.arc(cx - 12 * s, cy + 2 * s, 9 * s, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx, cy - 4 * s, 11 * s, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx + 12 * s, cy + 2 * s, 9 * s, 0, Math.PI * 2); ctx.fill();
+  ctx.fillRect(cx - 20 * s, cy - 2 * s, 40 * s, 10 * s);
+}
+
+function drawWeatherIcon(ctx, cx, cy, id, s) {
+  ctx.save();
+  if (id === 'sunny') {
+    ctx.strokeStyle = '#e8a400'; ctx.lineWidth = 2.5 * s; ctx.lineCap = 'round';
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * 12 * s, cy + Math.sin(a) * 12 * s);
+      ctx.lineTo(cx + Math.cos(a) * 17 * s, cy + Math.sin(a) * 17 * s);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#ffc91f';
+    ctx.beginPath(); ctx.arc(cx, cy, 9 * s, 0, Math.PI * 2); ctx.fill();
+  } else if (id === 'rainy') {
+    drawCloud(ctx, cx, cy - 3 * s, s, '#8fa3b8');
+    ctx.fillStyle = '#2f9fe8';
+    for (const dx of [-12, 0, 12]) {
+      ctx.beginPath(); ctx.ellipse(cx + dx * s, cy + 12 * s, 3 * s, 5 * s, 0, 0, Math.PI * 2); ctx.fill();
+    }
+  } else { // stormy
+    drawCloud(ctx, cx, cy - 3 * s, s, '#5a5a78');
+    ctx.fillStyle = '#ffc91f';
+    ctx.beginPath();
+    ctx.moveTo(cx + 2 * s, cy + 4 * s); ctx.lineTo(cx - 5 * s, cy + 16 * s);
+    ctx.lineTo(cx, cy + 16 * s); ctx.lineTo(cx - 3 * s, cy + 26 * s);
+    ctx.lineTo(cx + 6 * s, cy + 12 * s); ctx.lineTo(cx + 1 * s, cy + 12 * s);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// The pollinator bee: yellow-and-black striped body, flapping white wings.
+function drawBee(ctx, x, y, t, s) {
+  ctx.save();
+  ctx.translate(x, y + Math.sin(t * 3) * 3);
+  ctx.scale(s, s);
+  // wings (flap with time)
+  const flap = Math.sin(t * 28) * 0.35;
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.save(); ctx.rotate(-0.5 - flap);
+  ctx.beginPath(); ctx.ellipse(-4, -12, 10, 5, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+  ctx.save(); ctx.rotate(0.5 + flap);
+  ctx.beginPath(); ctx.ellipse(6, -12, 10, 5, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+  // body: yellow oval, black stripes clipped inside it
+  ctx.beginPath(); ctx.ellipse(0, 0, 15, 10, 0, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffc91f'; ctx.fill();
+  ctx.save(); ctx.clip();
+  ctx.fillStyle = '#3a2410';
+  ctx.fillRect(-4, -10, 5, 20);
+  ctx.fillRect(5, -10, 5, 20);
+  ctx.restore();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = '#7a5200';
+  ctx.beginPath(); ctx.ellipse(0, 0, 15, 10, 0, 0, Math.PI * 2); ctx.stroke();
+  // head + eye + antennae
+  ctx.fillStyle = '#3a2410';
+  ctx.beginPath(); ctx.arc(15, -2, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(16, -4, 1.8, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#3a2410'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(13, -6); ctx.lineTo(10, -12); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(16, -7); ctx.lineTo(16, -13); ctx.stroke();
+  ctx.restore();
+}
+
 function drawCan(ctx, x, y, scale, tilt) {
   ctx.save();
   ctx.translate(x, y);
@@ -160,6 +247,7 @@ export function draw(state, ctx, mouse, t) {
   drawField(state, ctx, t);
   drawRightPanel(state, ctx, season);
   drawBottomBar(state, ctx);
+  drawWeatherFx(state, ctx, t);
   drawParticles(state, ctx);
   drawFloats(state, ctx);
 
@@ -177,6 +265,32 @@ export function draw(state, ctx, mouse, t) {
     }
   }
   if (state.gameOver) drawGameOver(state, ctx);
+}
+
+function drawWeatherFx(state, ctx, t) {
+  if (state.weather.id === 'rainy') {
+    // blue droplets falling across the whole garden
+    ctx.strokeStyle = 'rgba(47, 159, 232, 0.75)';
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = 'round';
+    for (let k = 0; k < 36; k++) {
+      const x = (k * 137 + 40) % W;
+      const y = topH + ((k * 211 + t * 320) % (bottomY - topH));
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 3, y + 13); ctx.stroke();
+    }
+  } else if (state.weather.id === 'stormy') {
+    // heavy clouds over the garden + an occasional lightning flash
+    drawCloud(ctx, 420, 96, 2.2, '#6a6a88');
+    drawCloud(ctx, 820, 84, 2.6, '#5a5a78');
+    drawCloud(ctx, 1120, 100, 2.0, '#6a6a88');
+    if (Math.sin(t * 2.2) > 0.55) {
+      ctx.fillStyle = '#ffe066';
+      ctx.beginPath();
+      ctx.moveTo(830, 100); ctx.lineTo(806, 168); ctx.lineTo(822, 168);
+      ctx.lineTo(808, 226); ctx.lineTo(852, 138); ctx.lineTo(836, 138);
+      ctx.closePath(); ctx.fill();
+    }
+  }
 }
 
 function drawTopBar(state, ctx, season) {
@@ -203,6 +317,14 @@ function drawTopBar(state, ctx, season) {
     text(ctx, s, x + 14, 33, 22, '#3a2410');
     x += w + 12;
   }
+  // weather pill: drawn icon + label, so the day's weather is visible at once
+  const w = state.weather;
+  const ww = ctx.measureText(w.label).width + 28 + 32;
+  ctx.fillStyle = w.id === 'rainy' ? '#bfe0ff' : w.id === 'stormy' ? '#d5d5e8' : '#fff3b0';
+  rr(ctx, x, 12, ww, 40, 10);
+  ctx.fill();
+  drawWeatherIcon(ctx, x + 22, 32, w.id, 0.6);
+  text(ctx, w.label, x + 38, 33, 22, '#3a2410');
 }
 
 function drawLeftPanel(state, ctx) {
@@ -228,11 +350,12 @@ function drawLeftPanel(state, ctx) {
   });
   text(ctx, 'HARVEST — picked', 18, 452, 17, PALETTE.ink);
   CROPS.forEach((c, i) => {
-    const y = 476 + i * 24;
+    const y = 470 + i * 22;
     drawCrop(ctx, c, 4, 34, y + 8, 0.32, 0);
     text(ctx, `${c.name}`, 52, y + 10, 15, PALETTE.ink);
     text(ctx, `x ${state.harvestInv[c.id]}  =  ${state.harvestInv[c.id] * c.value}c`, 130, y + 10, 15, PALETTE.inkSoft);
   });
+  text(ctx, 'Bee bonus: 2x on READY bed', 18, 584, 13, '#b3541e');
   // can tool button
   const can = regions().canBtn;
   ctx.fillStyle = state.tool === 'can' ? '#bfe6ff' : '#d6efff';
@@ -267,24 +390,43 @@ function drawField(state, ctx, t) {
       const crop = cropById(p.crop);
       const stage = stageOf(crop, p.growth);
       const popScale = 1 + p.pop * 0.25;
-      if (stage === 4) {
-        // golden ready glow + sparkles
-        const pulse = 0.5 + Math.sin(t * 5 + i) * 0.2;
-        ctx.fillStyle = `rgba(255, 201, 31, ${0.25 + pulse * 0.25})`;
-        rr(ctx, r.x + 4, r.y + 4, r.w - 8, r.h - 8, 10);
+      if (p.wilted) {
+        // wilted: grey drooping plant, grey WILTED tag, click to clear
+        ctx.strokeStyle = '#8a8a7a'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(ctr.x, ctr.y + 24); ctx.quadraticCurveTo(ctr.x - 4, ctr.y, ctr.x - 14, ctr.y - 14); ctx.stroke();
+        ctx.fillStyle = '#9a9a8a';
+        ctx.beginPath(); ctx.ellipse(ctr.x - 18, ctr.y - 12, 13, 6, -0.6, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(ctr.x + 2, ctr.y - 2, 12, 6, 0.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#cfcfc4';
+        rr(ctx, ctr.x - 44, r.y + 8, 88, 22, 8);
         ctx.fill();
-        for (let k = 0; k < 3; k++) {
-          const sx = ctr.x - 40 + ((i * 37 + k * 53 + Math.floor(t * 2) * 11) % 90);
-          const sy = r.y + 16 + ((k * 29 + i * 13) % 60);
-          drawStar(ctx, sx, sy, 7, '#ffe066');
+        text(ctx, 'WILTED', ctr.x, r.y + 20, 14, '#5a5a50', 'bold', 'center');
+        text(ctx, 'click to clear', ctr.x, ctr.y + 44, 13, '#fff', 'bold', 'center');
+      } else {
+        if (stage === 4) {
+          // golden ready glow + sparkles
+          const pulse = 0.5 + Math.sin(t * 5 + i) * 0.2;
+          ctx.fillStyle = `rgba(255, 201, 31, ${0.25 + pulse * 0.25})`;
+          rr(ctx, r.x + 4, r.y + 4, r.w - 8, r.h - 8, 10);
+          ctx.fill();
+          for (let k = 0; k < 3; k++) {
+            const sx = ctr.x - 40 + ((i * 37 + k * 53 + Math.floor(t * 2) * 11) % 90);
+            const sy = r.y + 16 + ((k * 29 + i * 13) % 60);
+            drawStar(ctx, sx, sy, 7, '#ffe066');
+          }
         }
+        drawCrop(ctx, crop, stage, ctr.x, ctr.y + 12, 1.05 * popScale, t);
+        // stage label: gold pill with dark text when ready, white pill otherwise.
+        // The bee's bed reads READY! 2x BEE — its harvest pays double.
+        const beeHere = state.beePlot === i && stage === 4;
+        const label = stage === 4 ? (beeHere ? 'READY! 2x BEE' : 'READY!') : STAGES[stage].toUpperCase();
+        const lw = beeHere ? 124 : 88;
+        ctx.fillStyle = stage === 4 ? '#ffc91f' : 'rgba(255,255,255,0.92)';
+        rr(ctx, ctr.x - lw / 2, r.y + 8, lw, 22, 8);
+        ctx.fill();
+        text(ctx, label, ctr.x, r.y + 20, beeHere ? 13 : 14, stage === 4 ? '#7a5200' : '#5a3a1a', 'bold', 'center');
+        if (beeHere) drawBee(ctx, ctr.x + 58, r.y + 34, t, 0.9);
       }
-      drawCrop(ctx, crop, stage, ctr.x, ctr.y + 12, 1.05 * popScale, t);
-      // stage label: gold pill with dark text when ready, white pill otherwise
-      ctx.fillStyle = stage === 4 ? '#ffc91f' : 'rgba(255,255,255,0.92)';
-      rr(ctx, ctr.x - 44, r.y + 8, 88, 22, 8);
-      ctx.fill();
-      text(ctx, stage === 4 ? 'READY!' : STAGES[stage].toUpperCase(), ctr.x, r.y + 20, 14, stage === 4 ? '#7a5200' : '#5a3a1a', 'bold', 'center');
     } else {
       text(ctx, '+ PLANT', ctr.x, ctr.y, 20, 'rgba(255,255,255,0.55)', 'bold', 'center');
     }
@@ -331,7 +473,17 @@ function drawRightPanel(state, ctx, season) {
     }
   });
   text(ctx, `Day ${Math.min(state.day, 40)} · ${season.name} day ${season.dayInSeason}`, px, topH + 228, 14, PALETTE.inkSoft);
-  text(ctx, 'SEASON BONUSES', px, topH + 256, 16, PALETTE.ink);
+  // weather: today's roll and what it does
+  text(ctx, 'WEATHER', px, topH + 252, 16, PALETTE.ink);
+  drawWeatherIcon(ctx, px + 12, topH + 274, state.weather.id, 0.7);
+  text(ctx, state.weather.label, px + 28, topH + 274, 15, PALETTE.ink);
+  ctx.font = 'bold 13px Trebuchet MS, Verdana, sans-serif';
+  const effectLines = wrapLines(ctx, state.weather.effect, 162);
+  effectLines.forEach((ln, k) => {
+    text(ctx, ln, px, topH + 294 + k * 16, 13, PALETTE.inkSoft);
+  });
+  const bonusY = topH + 294 + effectLines.length * 16 + 10;
+  text(ctx, 'SEASON BONUSES', px, bonusY, 16, PALETTE.ink);
   const bonusLines = [
     ['Spring 2x:', 'Radish, Carrot'],
     ['Summer 2x:', 'Sunflower, Tomato'],
@@ -340,19 +492,18 @@ function drawRightPanel(state, ctx, season) {
   ];
   SEASONS.forEach((s, i) => {
     const active = s.name === season.name;
-    const y1 = topH + 280 + i * 36;
+    const y1 = bonusY + 22 + i * 28;
     text(ctx, `${active ? '> ' : '· '}${bonusLines[i][0]}`, px, y1, 13, active ? '#b3541e' : PALETTE.inkSoft);
-    text(ctx, `    ${bonusLines[i][1]}`, px, y1 + 16, 13, active ? '#b3541e' : PALETTE.inkSoft);
+    text(ctx, `    ${bonusLines[i][1]}`, px, y1 + 15, 13, active ? '#b3541e' : PALETTE.inkSoft);
   });
+  const tankY = bonusY + 22 + 3 * 28 + 15 + 14;
   // water tank
-  text(ctx, 'WATER TANK', px, topH + 430, 16, PALETTE.ink);
+  text(ctx, 'WATER TANK', px, tankY, 16, PALETTE.ink);
   ctx.fillStyle = '#cfe8f7';
-  rr(ctx, px, topH + 446, 168, 22, 8); ctx.fill();
+  rr(ctx, px, tankY + 16, 168, 22, 8); ctx.fill();
   ctx.fillStyle = '#2f9fe8';
-  rr(ctx, px, topH + 446, 168 * (state.water / 10), 22, 8); ctx.fill();
-  text(ctx, `${state.water} / 10`, px + 84, topH + 458, 16, '#fff', 'bold', 'center');
-  drawCan(ctx, px + 24, topH + 492, 0.6, 0);
-  text(ctx, 'Can: click a bed', px + 46, topH + 492, 13, PALETTE.inkSoft);
+  rr(ctx, px, tankY + 16, 168 * (state.water / 10), 22, 8); ctx.fill();
+  text(ctx, `${state.water} / 10`, px + 84, tankY + 28, 16, '#fff', 'bold', 'center');
   // well button
   const well = regions().wellBtn;
   ctx.fillStyle = '#7ec850';

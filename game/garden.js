@@ -5,7 +5,7 @@
 import {
   CROPS, PLOT_COUNT, TANK_MAX, WATER_PER_POUR, MOISTURE_PER_POUR,
   MOISTURE_DRAIN, MOISTURE_GROW_MIN, START_COINS, START_SEEDS,
-  cropById, harvestValue, stageOf, LAYOUT,
+  cropById, harvestValue, stageOf, weatherForDay, LAYOUT,
 } from './data.js';
 
 export function createState() {
@@ -20,10 +20,12 @@ export function createState() {
     water: TANK_MAX,
     seeds,
     harvestInv,
-    plots: Array.from({ length: PLOT_COUNT }, () => ({ crop: null, growth: 0, moisture: 0, pop: 0 })),
+    plots: Array.from({ length: PLOT_COUNT }, () => ({ crop: null, growth: 0, moisture: 0, pop: 0, wilted: false })),
     tool: 'can',          // 'can' (watering can) or a crop id (seed selected)
     selectedSeed: null,
     gameOver: false,
+    weather: weatherForDay(1), // today's weather: Sunny / Rainy / Stormy
+    beePlot: null,        // plot index the pollinator bee visits today (2x harvest)
     demoRain: null,       // plot index the can keeps watering (demo scenes)
     demoCan: null,        // {x,y} fixed can position for screenshots (no mouse)
     message: 'Welcome to Goldenrow Garden! Pick a seed, plant it, water it.',
@@ -37,8 +39,18 @@ export function plotAt(state, i) { return state.plots[i]; }
 
 export function isReady(state, i) {
   const p = state.plots[i];
-  if (!p.crop) return false;
+  if (!p.crop || p.wilted) return false;
   return stageOf(cropById(p.crop), p.growth) === 4;
+}
+
+// Click a wilted bed to clear it: the dead crop is gone, the bed is empty.
+export function clearWilted(state, i) {
+  const p = state.plots[i];
+  if (!p.wilted) return false;
+  const c = cropById(p.crop);
+  state.plots[i] = { crop: null, growth: 0, moisture: p.moisture, pop: 1, wilted: false };
+  state.message = `Cleared the wilted ${c ? c.name : 'crop'} — the bed is free to plant again.`;
+  return true;
 }
 
 export function selectSeed(state, cropId) {
@@ -65,6 +77,7 @@ export function plant(state, i) {
   p.growth = 0;
   p.moisture = 60;
   p.pop = 1;
+  p.wilted = false;
   burst(state, plotCenter(i).x, plotCenter(i).y - 10, '#7ec850', 10, 'leaf');
   state.message = `${c.name} planted! Water it to help it grow.`;
   return true;
@@ -73,8 +86,9 @@ export function plant(state, i) {
 // Water a plot with the can. Returns true on success.
 export function water(state, i) {
   const p = state.plots[i];
-  if (state.gameOver || !p.crop || state.water < WATER_PER_POUR) {
-    if (state.water < WATER_PER_POUR) state.message = 'Can is empty! Click the WELL to refill.';
+  if (state.gameOver || !p.crop || p.wilted || state.water < WATER_PER_POUR) {
+    if (p.wilted) state.message = 'That crop wilted in the storm — click it to clear the bed.';
+    else if (state.water < WATER_PER_POUR) state.message = 'Can is empty! Click the WELL to refill.';
     return false;
   }
   state.water -= WATER_PER_POUR;
@@ -97,7 +111,9 @@ export function harvest(state, i) {
   const p = state.plots[i];
   if (state.gameOver || !p.crop || !isReady(state, i)) return 0;
   const c = cropById(p.crop);
-  const coins = harvestValue(c, state.day);
+  let coins = harvestValue(c, state.day);
+  const bee = state.beePlot === i;
+  if (bee) coins *= 2; // the pollinator bee doubles this bed's payout
   state.coins += coins;
   state.coinsEarned += coins;
   state.harvestCount += 1;
@@ -105,8 +121,9 @@ export function harvest(state, i) {
   const ctr = plotCenter(i);
   burst(state, ctr.x, ctr.y - 20, '#ffc91f', 16, 'star');
   state.floats.push({ x: ctr.x, y: ctr.y - 40, text: `+${coins} coins`, life: 1.2, color: '#b8860b' });
-  state.message = `Harvested ${c.name} for ${coins} coins${coins === c.value * 2 ? ' — season bonus 2x!' : ''}!`;
-  state.plots[i] = { crop: null, growth: 0, moisture: p.moisture, pop: 1 };
+  if (bee) state.beePlot = null;
+  state.message = `Harvested ${c.name} for ${coins} coins${bee ? ' — bee pollinated 2x!' : coins === c.value * 2 ? ' — season bonus 2x!' : ''}!`;
+  state.plots[i] = { crop: null, growth: 0, moisture: p.moisture, pop: 1, wilted: false };
   return coins;
 }
 
@@ -116,11 +133,12 @@ export function refillWell(state) {
   state.message = 'Well refilled — can is full again (10 water).';
 }
 
-// Advance one day: crops grow if moist, moisture drains, calendar moves.
+// Advance one day: crops grow if moist, moisture drains, calendar moves,
+// then the new day's weather rolls and the bee picks a ready bed to visit.
 export function endDay(state) {
   if (state.gameOver) return;
   for (const p of state.plots) {
-    if (p.crop) {
+    if (p.crop && !p.wilted) {
       if (p.moisture > MOISTURE_GROW_MIN) p.growth += 1;
       p.moisture = Math.max(0, p.moisture - MOISTURE_DRAIN);
     } else {
@@ -133,7 +151,29 @@ export function endDay(state) {
     state.message = 'Season over!';
     return;
   }
-  state.message = `Day ${state.day} — crops grew where the soil stayed moist.`;
+  rollWeather(state);
+  state.message = `Day ${state.day} — ${state.weather.label}: ${state.weather.effect}`;
+}
+
+// Roll today's weather, apply its effect, and send the bee to a ready bed.
+export function rollWeather(state) {
+  state.weather = weatherForDay(state.day);
+  if (state.weather.id === 'rainy') {
+    for (const p of state.plots) p.moisture = Math.min(100, p.moisture + 30);
+  } else if (state.weather.id === 'stormy') {
+    const growing = state.plots
+      .map((p, i) => ({ p, i }))
+      .filter(({ p }) => p.crop && !p.wilted);
+    if (growing.length > 0) {
+      const pick = growing[Math.floor(Math.random() * growing.length)];
+      pick.p.wilted = true;
+    }
+  }
+  // The pollinator bee visits one random READY bed today: harvest it for 2x.
+  const ready = state.plots
+    .map((p, i) => i)
+    .filter((i) => isReady(state, i));
+  state.beePlot = ready.length > 0 ? ready[Math.floor(Math.random() * ready.length)] : null;
 }
 
 export function score(state) {
@@ -201,14 +241,16 @@ export function tickFx(state, dt) {
 
 // ---- demo scenes: real renders of the game, deterministic states for screenshots ----
 
-function setPlot(state, i, cropId, growth, moisture) {
-  state.plots[i] = { crop: cropId, growth, moisture, pop: 0 };
+function setPlot(state, i, cropId, growth, moisture, wilted = false) {
+  state.plots[i] = { crop: cropId, growth, moisture, pop: 0, wilted };
 }
 
 export function seedScene(state, name) {
   if (name === 'cover') {
-    // Day 14, Summer: beds at several stages, can in hand, stocked inventories.
+    // Day 14, Summer, RAINY: bee on a ready sunflower, one bed wilted by
+    // yesterday's storm, one bed already cleared — the twist at a glance.
     state.day = 14;
+    state.weather = weatherForDay(14); // Rainy
     state.coins = 86;
     state.coinsEarned = 74;
     state.harvestCount = 9;
@@ -222,19 +264,22 @@ export function seedScene(state, name) {
     setPlot(state, 3, 'tomato', 2, 90);
     setPlot(state, 4, 'pumpkin', 3, 55);
     setPlot(state, 5, 'radish', 2, 75);   // ready radish
-    setPlot(state, 6, 'sunflower', 3, 85); // ready sunflower
+    setPlot(state, 6, 'sunflower', 3, 85); // ready sunflower — bee visits here
     setPlot(state, 7, 'carrot', 3, 60);    // ready carrot
     setPlot(state, 8, 'tomato', 4, 95);    // ready tomato
-    setPlot(state, 9, 'pumpkin', 2, 50);
-    setPlot(state, 10, 'carrot', 0, 70);
+    setPlot(state, 9, 'pumpkin', 2, 50, true); // wilted in yesterday's storm
+    state.plots[10] = { crop: null, growth: 0, moisture: 45, pop: 0, wilted: false }; // bed cleared after a wilt — free to plant
     setPlot(state, 11, 'sunflower', 1, 80);
+    state.beePlot = 6;
     // fixed can hovering over the ready sunflower bed (visible can cursor)
     const ready = plotCenter(6);
     state.demoCan = { x: ready.x - 90, y: ready.y - 78 };
-    state.message = 'Summer Day 4 — water the thirsty beds, harvest what glows gold!';
+    state.message = 'Rainy Day 14 — rain watered every bed! Bee on the sunflower: 2x!';
   } else if (name === 'plant') {
-    // Day 3, Spring: a few seeds in, one sprout, can mid-water with droplets.
+    // Day 3, Spring, Sunny: a few seeds in, one sprout, can mid-water with droplets.
     state.day = 3;
+    state.weather = weatherForDay(3); // Sunny
+    state.beePlot = null;
     state.coins = 26;
     state.coinsEarned = 0;
     state.harvestCount = 0;
@@ -251,8 +296,11 @@ export function seedScene(state, name) {
     state.demoCan = { x: sprout.x - 60, y: sprout.y - 45 };
     state.message = 'Spring Day 3 — plant a seed, then water it to wake it up!';
   } else if (name === 'harvest') {
-    // Day 22, Autumn: ready pumpkins and tomatoes glowing, harvests banked.
+    // Day 22, Autumn, Sunny: ready pumpkins and tomatoes glowing, bee on a
+    // ready pumpkin, harvests banked.
     state.day = 22;
+    state.weather = weatherForDay(22); // Sunny
+    state.beePlot = 0; // bee visits the ready pumpkin — harvest it for 2x
     state.coins = 148;
     state.coinsEarned = 132;
     state.harvestCount = 17;
@@ -277,6 +325,8 @@ export function seedScene(state, name) {
   } else if (name === 'end') {
     // Game-over summary screen.
     state.day = 41;
+    state.weather = weatherForDay(41);
+    state.beePlot = null;
     state.coins = 212;
     state.coinsEarned = 196;
     state.harvestCount = 24;

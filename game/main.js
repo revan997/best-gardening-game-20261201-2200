@@ -3,7 +3,7 @@
 // URL param ?scene=cover|plant|harvest|end loads a deterministic demo scene.
 
 import { CROPS } from './data.js';
-import { createState, selectSeed, selectCan, plant, water, harvest, refillWell, endDay, isReady, tickFx, seedScene } from './garden.js';
+import { createState, selectSeed, selectCan, plant, water, harvest, refillWell, endDay, isReady, clearWilted, tickFx, seedScene } from './garden.js';
 import { draw, regions } from './render.js';
 
 const canvas = document.getElementById('game');
@@ -60,6 +60,7 @@ canvas.addEventListener('click', (e) => {
   for (const plot of R.plots) {
     if (inside(plot, p.x, p.y)) {
       const i = plot.index;
+      if (state.plots[i].wilted) { clearWilted(state, i); return; }
       if (isReady(state, i)) { harvest(state, i); return; }
       if (state.tool === 'can') { water(state, i); return; }
       if (state.selectedSeed) { plant(state, i); return; }

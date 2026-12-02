@@ -34,6 +34,23 @@ export const SEASONS = [
   { name: 'Winter', dot: '#7fb8e8', sky: '#cfe8ff', bonus: 'Hard season — all crops pay 0.5x' },
 ];
 
+// Weather: one roll per day, deterministic from the day number so a given
+// day always has the same weather (screenshots stay reproducible).
+// Sunny 50% · Rainy 30% (free watering: +30 moisture to every bed) ·
+// Stormy 20% (one random growing crop wilts and must be cleared).
+export const WEATHERS = [
+  { id: 'sunny',  label: 'Sunny',  effect: 'Clear skies — a normal growing day.' },
+  { id: 'rainy',  label: 'Rainy',  effect: 'Rain waters every bed +30 moisture!' },
+  { id: 'stormy', label: 'Stormy', effect: 'Storm! One growing crop wilts — clear it.' },
+];
+
+export function weatherForDay(day) {
+  const r = (day * 3 + 4) % 10;
+  if (r < 5) return WEATHERS[0];
+  if (r < 8) return WEATHERS[1];
+  return WEATHERS[2];
+}
+
 // Stage names, index 0..4. growth counts moist days; stage is derived from it.
 export const STAGES = ['Seed', 'Sprout', 'Growing', 'Mature', 'READY!'];
 
